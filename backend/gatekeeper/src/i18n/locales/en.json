@@ -32,6 +32,7 @@
   "guestPasses": {
     "notFound": "Pass not found",
     "validWindowInvalid": "validUntil must be after validFrom",
+    "validWindowTooLong": "validUntil must be within a year of validFrom",
     "dailyWindowInvalid": "dailyStartMin must be before dailyEndMin",
     "cannotUpdateRevokedOrUsed": "Cannot update a revoked or already-used pass",
     "recurringFieldsOnly": "daysOfWeek/dailyStartMin/dailyEndMin only apply to recurring passes",

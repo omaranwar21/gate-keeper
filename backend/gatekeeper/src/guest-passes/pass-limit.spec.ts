@@ -65,4 +65,30 @@ describe('findDayOverLimit', () => {
 
     expect(findDayOverLimit(candidate, existing, 1)).toBe('2026-01-22');
   });
+
+  it('stays fast and correct for a multi-year recurring window', () => {
+    const candidate = {
+      type: PassType.recurring,
+      validFrom: cairoMidnight('2026-01-15'), // Thursday
+      validUntil: cairoMidnight('2036-01-15'), // 10 years later
+      daysOfWeek: [4],
+    };
+    // A recurring existing pass that already fills the limit on Thursdays,
+    // but only for one month starting in 2030 — well inside the candidate's
+    // window. Enumerating every day of the candidate's 10-year span would be
+    // slow; this should resolve by reasoning about the boundaries instead.
+    const existing = [
+      {
+        type: PassType.recurring,
+        validFrom: cairoMidnight('2030-06-06'),
+        validUntil: cairoMidnight('2030-07-04'),
+        daysOfWeek: [4],
+      },
+    ];
+
+    const start = Date.now();
+    const day = findDayOverLimit(candidate, existing, 1);
+    expect(Date.now() - start).toBeLessThan(50);
+    expect(day).toBe('2030-06-06');
+  });
 });

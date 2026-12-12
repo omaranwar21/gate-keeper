@@ -26,6 +26,10 @@ import {
 
 const TOKEN_BYTES = 24;
 const MAX_TOKEN_ATTEMPTS = 3;
+// An unbounded validFrom..validUntil window (e.g. a recurring pass spanning
+// years) makes the daily-limit check expensive to compute and has no
+// legitimate use case, so reject it outright.
+const MAX_VALID_WINDOW_MS = 365 * 24 * 60 * 60 * 1000;
 const paginate = paginator({ perPage: 10 });
 
 @Injectable()
@@ -43,6 +47,9 @@ export class GuestPassesService {
     const validUntil = new Date(dto.validUntil);
     if (validUntil <= validFrom) {
       throw new BadRequestException('guestPasses.validWindowInvalid');
+    }
+    if (validUntil.getTime() - validFrom.getTime() > MAX_VALID_WINDOW_MS) {
+      throw new BadRequestException('guestPasses.validWindowTooLong');
     }
     if (
       dto.type === PassType.recurring &&
@@ -126,6 +133,9 @@ export class GuestPassesService {
       : pass.validUntil;
     if (validUntil <= validFrom) {
       throw new BadRequestException('guestPasses.validWindowInvalid');
+    }
+    if (validUntil.getTime() - validFrom.getTime() > MAX_VALID_WINDOW_MS) {
+      throw new BadRequestException('guestPasses.validWindowTooLong');
     }
 
     const dailyStartMin = dto.dailyStartMin ?? pass.dailyStartMin;
