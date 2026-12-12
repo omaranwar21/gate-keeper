@@ -22,39 +22,128 @@ export function passOccurrenceDays(pass: PassOccurrenceInput): Set<string> {
     return new Set([cairoDateKey(pass.validFrom)]);
   }
 
-  const days = new Set<string>();
-  for (let t = pass.validFrom.getTime(); t < pass.validUntil.getTime(); t += DAY_MS) {
-    const instant = new Date(t);
-    if (pass.daysOfWeek.includes(cairoLocalMinutes(instant).weekday)) {
-      days.add(cairoDateKey(instant));
-    }
+  const totalDays = (pass.validUntil.getTime() - pass.validFrom.getTime()) / DAY_MS;
+  const instants = Array.from(
+    { length: totalDays },
+    (_, i) => new Date(pass.validFrom.getTime() + i * DAY_MS),
+  );
+
+  return new Set(
+    instants
+      .filter((instant) => pass.daysOfWeek.includes(cairoLocalMinutes(instant).weekday))
+      .map(cairoDateKey),
+  );
+}
+
+// A pass expressed as the Cairo-calendar days it spans plus the weekdays it
+// occupies within that span — e.g. a two-week Thursdays-only recurring pass
+// starting on a Thursday becomes {fromDay: 100, untilDay: 114, fromWeekday:
+// 4, weekdays: [4]}. `fromDay`/`untilDay` are calendar-day counters, not
+// timestamps, so comparing two spans costs the same whether they're a week
+// or a decade apart.
+interface PassSpan {
+  fromDay: number;
+  untilDay: number; // exclusive
+  fromWeekday: number; // weekday of fromDay
+  weekdays: number[];
+}
+
+function dayIndex(date: Date): number {
+  const [year, month, day] = cairoDateKey(date).split('-').map(Number);
+  return Date.UTC(year, month - 1, day) / DAY_MS;
+}
+
+function dayIndexToKey(day: number): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'UTC' }).format(new Date(day * DAY_MS));
+}
+
+function toPassSpan(pass: PassOccurrenceInput): PassSpan {
+  const fromDay = dayIndex(pass.validFrom);
+  const fromWeekday = cairoLocalMinutes(pass.validFrom).weekday;
+
+  if (pass.type === PassType.one_time) {
+    return { fromDay, untilDay: fromDay + 1, fromWeekday, weekdays: [fromWeekday] };
   }
-  return days;
+  return { fromDay, untilDay: dayIndex(pass.validUntil), fromWeekday, weekdays: pass.daysOfWeek };
+}
+
+// The earliest Cairo day in [rangeStart, rangeEnd) landing on `weekday`
+// where the number of `intervals` covering it is already >= limit. Found by
+// sweeping interval boundaries rather than walking each day, so the cost
+// depends on intervals.length, not on how far apart rangeStart/rangeEnd are.
+function earliestCrowdedDay(
+  weekday: number,
+  rangeStart: number,
+  rangeEnd: number,
+  rangeStartWeekday: number,
+  intervals: { start: number; end: number }[],
+  limit: number,
+): number | undefined {
+  const deltaByPoint = new Map<number, number>([[rangeStart, 0]]);
+  for (const { start, end } of intervals) {
+    deltaByPoint.set(start, (deltaByPoint.get(start) ?? 0) + 1);
+    deltaByPoint.set(end, (deltaByPoint.get(end) ?? 0) - 1);
+  }
+
+  const points = [...deltaByPoint.keys()].sort((a, b) => a - b);
+  const offset = ((weekday - rangeStartWeekday) % 7 + 7) % 7;
+  const firstMatch = rangeStart + offset;
+
+  let active = 0;
+  for (let i = 0; i < points.length; i++) {
+    active += deltaByPoint.get(points[i])!;
+    if (active + 1 <= limit) continue;
+
+    const segmentStart = points[i];
+    const segmentEnd = i + 1 < points.length ? points[i + 1] : rangeEnd;
+    const day =
+      segmentStart <= firstMatch
+        ? firstMatch
+        : firstMatch + 7 * Math.ceil((segmentStart - firstMatch) / 7);
+
+    if (day < segmentEnd) return day;
+  }
+  return undefined;
 }
 
 /** The first Cairo-local day (if any) where adding `candidate` to a unit
  * that already has `existing` (its other non-revoked passes) would push
  * that day's count of active passes past `limit`. Returns undefined when
- * every day stays within the limit. */
+ * every day stays within the limit.
+ *
+ * Reasons from validFrom/validUntil/daysOfWeek boundaries alone (see
+ * earliestCrowdedDay) instead of walking individual days, so a pass
+ * spanning years costs the same as one spanning a week. */
 export function findDayOverLimit(
   candidate: PassOccurrenceInput,
   existing: PassOccurrenceInput[],
   limit: number,
 ): string | undefined {
-  const candidateDays = passOccurrenceDays(candidate);
-  const countsByDay = new Map<string, number>();
-  for (const pass of existing) {
-    for (const day of passOccurrenceDays(pass)) {
-      if (candidateDays.has(day)) {
-        countsByDay.set(day, (countsByDay.get(day) ?? 0) + 1);
-      }
+  const candidateSpan = toPassSpan(candidate);
+  const existingSpans = existing.map(toPassSpan);
+
+  let earliest: number | undefined;
+  for (const weekday of candidateSpan.weekdays) {
+    const intervals = existingSpans
+      .filter((span) => span.weekdays.includes(weekday))
+      .map((span) => ({
+        start: Math.max(span.fromDay, candidateSpan.fromDay),
+        end: Math.min(span.untilDay, candidateSpan.untilDay),
+      }))
+      .filter(({ start, end }) => start < end);
+
+    const day = earliestCrowdedDay(
+      weekday,
+      candidateSpan.fromDay,
+      candidateSpan.untilDay,
+      candidateSpan.fromWeekday,
+      intervals,
+      limit,
+    );
+    if (day !== undefined && (earliest === undefined || day < earliest)) {
+      earliest = day;
     }
   }
 
-  for (const day of candidateDays) {
-    if ((countsByDay.get(day) ?? 0) + 1 > limit) {
-      return day;
-    }
-  }
-  return undefined;
+  return earliest === undefined ? undefined : dayIndexToKey(earliest);
 }
